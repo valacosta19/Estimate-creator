@@ -1,0 +1,94 @@
+# Rivet Gutter Estimator
+
+A field-first, bilingual gutter estimating PWA. Rivet combines customer intake, orthogonal roof measurements, automatic material takeoff, pricing, scheduling, signatures, PDF proposals, and backup/recovery in one self-hosted workspace.
+
+The visual identity and copy are original. The application reproduces the requested workflows without copying the reference site's branding or assets.
+
+## What is included
+
+- English/Spanish responsive PWA for desktop, tablet, and phone.
+- Single-owner setup and login with Argon2 password hashing and `HttpOnly` sessions.
+- Dashboard, seven-day schedule, estimate search, status filters, and lifecycle states.
+- Rectangle, L, and stepped templates plus click-to-draw orthogonal outlines with grid snapping, segment selection, on-segment downspouts, undo, perimeter and area.
+- Configurable catalog rules, automatic takeoff, overrides, extra charges, discount, tax, deposit, and immutable catalog snapshots.
+- Customer-facing notes and terms, handwritten approval, bilingual branded PDF, download, and Web Share.
+- PostgreSQL persistence, revision history, optimistic conflict detection, IndexedDB cache/offline mutation queue, JSON export/import, and daily database backups.
+
+## Local development
+
+Requirements: Node.js 22+ and npm. PostgreSQL is optional locally; without `DATABASE_URL`, the API intentionally uses an in-memory repository so the complete UI can be evaluated immediately.
+
+```bash
+cp .env.example .env
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`. On the first visit, create the owner account. If `SETUP_TOKEN` is defined, enter its value during setup. The Vite development server proxies `/api` to port 3001.
+
+Useful checks:
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+For a production-like local run after building:
+
+```bash
+npm run build
+npm start
+```
+
+The resulting server listens on `http://localhost:3001` and serves both the API and built web application.
+
+## Linux deployment with Docker Compose
+
+Create `.env` beside `compose.yaml`:
+
+```dotenv
+DOMAIN=estimates.example.com
+POSTGRES_PASSWORD=use-a-long-random-password
+SESSION_SECRET=use-at-least-32-random-characters
+SETUP_TOKEN=one-time-first-run-token
+BACKUP_RETENTION_DAYS=14
+```
+
+Point the domain's DNS at the server, allow inbound ports 80 and 443, then run:
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+Caddy obtains and renews HTTPS certificates. The app migrates the database at startup. Each customer deployment should have its own directory, `.env`, volumes, domain, and credentials.
+
+Update safely with:
+
+```bash
+docker compose build --pull app
+docker compose up -d
+```
+
+## Backup and restore
+
+The `backup` service writes one PostgreSQL custom-format dump each day under `./backups` and prunes files older than the configured retention. To restore a dump, stop the app, replace the database, and use `pg_restore`:
+
+```bash
+docker compose stop app backup
+docker compose exec -T db dropdb -U rivet --if-exists rivet
+docker compose exec -T db createdb -U rivet rivet
+docker compose exec -T db pg_restore -U rivet -d rivet --clean --if-exists < backups/rivet-YYYYMMDDTHHMMSSZ.dump
+docker compose start app backup
+```
+
+For portable, operator-friendly backups, Settings also exports all quotes and configuration as JSON and validates JSON before restore.
+
+## Operational notes
+
+- PostgreSQL is the production source of truth. IndexedDB is a device cache and offline outbox.
+- Offline edits are replayed with base versions. Conflicts return HTTP 409 and are never silently overwritten.
+- Signed/saved estimates retain their material pricing and catalog snapshot. Marking an estimate completed locks deletion; copy it into a new estimate for later revisions.
+- PDF email/SMS delivery and payments are intentionally out of scope. PDFs can be downloaded or shared through the device's native share sheet.
+- Settings accepts a PNG/JPEG company logo up to 2 MB; it is stored with company settings and rendered in the application and proposal PDF.
