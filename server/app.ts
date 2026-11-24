@@ -45,7 +45,7 @@ export async function buildApp(options: BuildOptions = {}) {
   });
 
   app.get('/api/health', () => ({ ok: true, database: process.env.DATABASE_URL ? 'postgres' : 'memory' }));
-  app.get('/api/setup/status', async () => ({ configured: await repo.setupStatus() }));
+  app.get('/api/setup/status', async () => ({ configured: await repo.setupStatus(), setupTokenRequired: Boolean(requiredSetupToken) }));
   app.post('/api/setup', async (request, reply) => {
     const body = request.body as any;
     if (await repo.setupStatus()) return reply.code(409).send({ error: 'Already configured' });
@@ -65,6 +65,7 @@ export async function buildApp(options: BuildOptions = {}) {
   app.post('/api/logout', async (_, reply) => { reply.clearCookie('rivet_session', { path: '/' }); return { ok: true }; });
   app.get('/api/session', () => ({ authenticated: true }));
   app.get('/api/quotes', () => repo.list());
+  app.post('/api/quotes/number', async () => ({ number: await repo.reserveQuoteNumber() }));
   app.get('/api/quotes/:id', async (request, reply) => await repo.get((request.params as any).id) ?? reply.code(404).send({ error: 'Not found' }));
   app.put('/api/quotes/:id', async (request, reply) => {
     const parsed = quoteSchema.safeParse(request.body);
