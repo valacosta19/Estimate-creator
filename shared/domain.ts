@@ -31,7 +31,7 @@ export interface Settings {
 }
 
 export const defaultSettings: Settings = {
-  companyName: 'Rivet Exterior Systems', phone: '(555) 014-8622', email: 'quotes@rivet.example', address: '128 Foundry Road',
+  companyName: 'Knalet Exterior Systems', phone: '(555) 014-8622', email: 'quotes@knalet.example', address: '128 Foundry Road',
   logoDataUrl: '', accentColor: '#e1ff3d', nextNumber: 1001, defaultLanguage: 'en', showUnitPrices: true,
   validityDays: 30, depositRate: 0.35, termsEn: 'Pricing is valid for 30 days. Work area must be accessible on the scheduled date.',
   termsEs: 'El precio es válido por 30 días. El área de trabajo debe estar accesible en la fecha programada.',

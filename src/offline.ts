@@ -1,7 +1,19 @@
 import { openDB } from 'idb';
 import type { Quote, Settings } from '../shared/domain';
 
-const dbp=openDB('rivet-field-v1',1,{upgrade(db){db.createObjectStore('cache');db.createObjectStore('queue',{keyPath:'mutationId'});}});
+async function openFieldDatabase() {
+  // Reuse the original store so an upgrade never hides unsynced estimates.
+  const legacyName = 'rivet-field-v1';
+  const databases = await indexedDB.databases?.().catch(() => undefined);
+  const reuseLegacy = !databases || databases.some(db => db.name === legacyName);
+  return openDB(reuseLegacy ? legacyName : 'knalet-field-v1', 1, {
+    upgrade(db) {
+      db.createObjectStore('cache');
+      db.createObjectStore('queue', { keyPath: 'mutationId' });
+    }
+  });
+}
+const dbp = openFieldDatabase();
 export async function cachePut<T>(key:string,value:T){(await dbp).put('cache',value,key);}
 export async function cacheGet<T>(key:string){return (await dbp).get('cache',key) as Promise<T|undefined>;}
 export async function enqueueQuote(quote:Quote,baseVersion:number){await (await dbp).put('queue',{mutationId:crypto.randomUUID(),type:'quote',quote,baseVersion,createdAt:new Date().toISOString()});}

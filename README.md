@@ -1,6 +1,6 @@
-# Rivet Gutter Estimator
+# Knalet Gutter Estimator
 
-A field-first, bilingual gutter estimating PWA. Rivet combines customer intake, orthogonal roof measurements, automatic material takeoff, pricing, scheduling, signatures, PDF proposals, and backup/recovery in one self-hosted workspace.
+A field-first, bilingual gutter estimating PWA. Knalet combines customer intake, orthogonal roof measurements, automatic material takeoff, pricing, scheduling, signatures, PDF proposals, and backup/recovery in one self-hosted workspace.
 
 The visual identity and copy are original. The application reproduces the requested workflows without copying the reference site's branding or assets.
 
@@ -57,11 +57,15 @@ Create `.env` beside `compose.yaml`:
 
 ```dotenv
 DOMAIN=estimates.example.com
+POSTGRES_USER=knalet
+POSTGRES_DB=knalet
 POSTGRES_PASSWORD=use-a-long-random-password
 SESSION_SECRET=use-at-least-32-random-characters
 SETUP_TOKEN=one-time-first-run-token
 BACKUP_RETENTION_DAYS=14
 ```
+
+If you already have a PostgreSQL volume, set `POSTGRES_USER` and `POSTGRES_DB` to the original role and database names before updating. Changing these variables does not rename an existing database.
 
 Point the domain's DNS at the server, allow inbound ports 80 and 443, then run:
 
@@ -85,9 +89,9 @@ The `backup` service writes one PostgreSQL custom-format dump each day under `./
 
 ```bash
 docker compose stop app backup
-docker compose exec -T db dropdb -U rivet --if-exists rivet
-docker compose exec -T db createdb -U rivet rivet
-docker compose exec -T db pg_restore -U rivet -d rivet --clean --if-exists < backups/rivet-YYYYMMDDTHHMMSSZ.dump
+docker compose exec -T db sh -c 'dropdb -U "$POSTGRES_USER" --if-exists "$POSTGRES_DB"'
+docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < backups/knalet-YYYYMMDDTHHMMSSZ.dump
 docker compose start app backup
 ```
 

@@ -5,7 +5,7 @@ services:
     environment:
       PORT: 3001
       NODE_ENV: production
-      DATABASE_URL: postgres://rivet:${POSTGRES_PASSWORD}@db:5432/rivet
+      DATABASE_URL: postgres://${POSTGRES_USER:-knalet}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-knalet}
       SESSION_SECRET: ${SESSION_SECRET}
       SETUP_TOKEN: ${SETUP_TOKEN}
     depends_on:
@@ -16,12 +16,12 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: rivet
-      POSTGRES_USER: rivet
+      POSTGRES_DB: ${POSTGRES_DB:-knalet}
+      POSTGRES_USER: ${POSTGRES_USER:-knalet}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rivet -d rivet"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -43,8 +43,8 @@ services:
     restart: unless-stopped
     environment:
       PGHOST: db
-      PGDATABASE: rivet
-      PGUSER: rivet
+      PGDATABASE: ${POSTGRES_DB:-knalet}
+      PGUSER: ${POSTGRES_USER:-knalet}
       PGPASSWORD: ${POSTGRES_PASSWORD}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
     volumes:

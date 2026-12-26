@@ -20,11 +20,15 @@ describe('API contract', () => {
     const setup = await app.inject({ method: 'POST', url: '/api/setup', payload: credentials });
     expect(setup.statusCode).toBe(200);
     const setupCookie = cookieFrom(setup.headers['set-cookie']);
+    expect(setupCookie).toMatch(/^knalet_session=/);
 
     const setupSession = await app.inject({ method: 'GET', url: '/api/session', headers: { cookie: setupCookie } });
     expect(setupSession.statusCode).toBe(200);
     expect(setupSession.json()).toEqual({ authenticated: true });
     expect((await app.inject({ method: 'GET', url: '/api/settings', headers: { cookie: setupCookie } })).statusCode).toBe(200);
+    const backup = await app.inject({ method: 'GET', url: '/api/backup', headers: { cookie: setupCookie } });
+    expect(backup.headers['content-disposition']).toBe('attachment; filename="knalet-backup.json"');
+    expect(backup.json().settings).toMatchObject({ companyName: 'Knalet Exterior Systems', email: 'quotes@knalet.example' });
 
     await app.inject({ method: 'POST', url: '/api/logout', headers: { cookie: setupCookie } });
     expect((await app.inject({ method: 'GET', url: '/api/session' })).statusCode).toBe(401);

@@ -10,6 +10,8 @@ import { migrate, repo } from './db.js';
 import { quoteSchema, settingsSchema } from '../shared/domain.js';
 import { quotePdf } from './pdf.js';
 
+const sessionCookie = 'knalet_session';
+
 type BuildOptions = {
   logger?: boolean;
   serveStatic?: boolean;
@@ -41,7 +43,7 @@ export async function buildApp(options: BuildOptions = {}) {
   app.addHook('preHandler', async (request, reply) => {
     const publicRoutes = ['/api/health', '/api/setup/status', '/api/setup', '/api/login'];
     const isProtectedApi = request.url.startsWith('/api/') && !publicRoutes.includes(request.url.split('?')[0]);
-    if (isProtectedApi && !verifySessionToken(request.cookies.rivet_session, secret)) return reply.code(401).send({ error: 'Unauthorized' });
+    if (isProtectedApi && !verifySessionToken(request.cookies[sessionCookie], secret)) return reply.code(401).send({ error: 'Unauthorized' });
   });
 
   app.get('/api/health', () => ({ ok: true, database: process.env.DATABASE_URL ? 'postgres' : 'memory' }));
@@ -52,17 +54,17 @@ export async function buildApp(options: BuildOptions = {}) {
     if (requiredSetupToken && body.setupToken !== requiredSetupToken) return reply.code(403).send({ error: 'Invalid setup token' });
     if (!body.email || !body.password || body.password.length < 8) return reply.code(400).send({ error: 'Email and 8+ character password required' });
     await repo.createOwner(body.email, await argon2.hash(body.password));
-    reply.setCookie('rivet_session', issueSessionToken(body.email, secret), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 30 });
+    reply.setCookie(sessionCookie, issueSessionToken(body.email, secret), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 30 });
     return { ok: true };
   });
   app.post('/api/login', async (request, reply) => {
     const body = request.body as any;
     const owner = await repo.owner(body.email);
     if (!owner || !await argon2.verify(owner.passwordHash, body.password)) return reply.code(401).send({ error: 'Invalid credentials' });
-    reply.setCookie('rivet_session', issueSessionToken(body.email, secret), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 30 });
+    reply.setCookie(sessionCookie, issueSessionToken(body.email, secret), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 30 });
     return { ok: true };
   });
-  app.post('/api/logout', async (_, reply) => { reply.clearCookie('rivet_session', { path: '/' }); return { ok: true }; });
+  app.post('/api/logout', async (_, reply) => { reply.clearCookie(sessionCookie, { path: '/' }); return { ok: true }; });
   app.get('/api/session', () => ({ authenticated: true }));
   app.get('/api/quotes', () => repo.list());
   app.post('/api/quotes/number', async () => ({ number: await repo.reserveQuoteNumber() }));
@@ -95,7 +97,7 @@ export async function buildApp(options: BuildOptions = {}) {
     const pdf = await quotePdf(quote, await repo.settings());
     return reply.type('application/pdf').header('content-disposition', `attachment; filename="estimate-${quote.number}.pdf"`).send(pdf);
   });
-  app.get('/api/backup', async (_, reply) => reply.header('content-disposition', 'attachment; filename="rivet-backup.json"').send(await repo.export()));
+  app.get('/api/backup', async (_, reply) => reply.header('content-disposition', 'attachment; filename="knalet-backup.json"').send(await repo.export()));
   app.post('/api/restore', async (request, reply) => {
     const body = request.body as any;
     const settings = settingsSchema.safeParse(body?.settings);
