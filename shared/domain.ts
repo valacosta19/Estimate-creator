@@ -44,13 +44,19 @@ const edgeSchema = z.object({ id: z.string(), start: pointSchema, end: pointSche
 const downspoutSchema = z.object({ id: z.string(), x: z.number(), y: z.number(), lengthFt: z.number().nonnegative() });
 const materialSchema = z.object({ id: z.string(), name: z.string(), unit: z.string(), quantity: z.number().nonnegative(), unitPrice: z.number().nonnegative(), automatic: z.boolean() });
 const extraSchema = z.object({ id: z.string(), description: z.string(), quantity: z.number().nonnegative(), unitPrice: z.number().nonnegative() });
+const catalogSchema = z.object({
+  gutterPriceFt: z.number().nonnegative(), downspoutPriceFt: z.number().nonnegative(),
+  hangerPrice: z.number().nonnegative(), cornerPrice: z.number().nonnegative(),
+  endCapPrice: z.number().nonnegative(), sealantPrice: z.number().nonnegative(),
+  hangerSpacingFt: z.number().positive(), taxRate: z.number().min(0).max(1)
+});
 export const quoteSchema = z.object({
   id: z.string().uuid(), number: z.string(), customer: customerSchema, language: z.enum(['en', 'es']), status: z.enum(quoteStatuses), scheduledFor: z.string().nullable(),
   createdAt: z.string(), updatedAt: z.string(), version: z.number().int().nonnegative(), edges: z.array(edgeSchema), downspouts: z.array(downspoutSchema),
-  materials: z.array(materialSchema), extras: z.array(extraSchema), notes: z.string(), terms: z.string(), discount: z.number().nonnegative(), taxRate: z.number().nonnegative(), depositRate: z.number().min(0).max(1),
-  signature: z.object({ dataUrl: z.string(), signerName: z.string(), signedAt: z.string() }).optional(), lockedAt: z.string().optional(), catalogSnapshot: z.any().optional()
+  materials: z.array(materialSchema), extras: z.array(extraSchema), notes: z.string(), terms: z.string(), discount: z.number().nonnegative(), taxRate: z.number().min(0).max(1), depositRate: z.number().min(0).max(1),
+  signature: z.object({ dataUrl: z.string(), signerName: z.string(), signedAt: z.string() }).optional(), lockedAt: z.string().optional(), catalogSnapshot: catalogSchema.optional()
 });
-export const settingsSchema: z.ZodType<Settings> = z.object({ companyName: z.string().min(1), phone: z.string(), email: z.string(), address: z.string(), logoDataUrl: z.string(), accentColor: z.string(), nextNumber: z.number().int().positive(), defaultLanguage: z.enum(['en','es']), showUnitPrices: z.boolean(), validityDays: z.number().int().positive(), depositRate: z.number().min(0).max(1), termsEn: z.string(), termsEs: z.string(), catalog: z.object({ gutterPriceFt: z.number().nonnegative(), downspoutPriceFt: z.number().nonnegative(), hangerPrice: z.number().nonnegative(), cornerPrice: z.number().nonnegative(), endCapPrice: z.number().nonnegative(), sealantPrice: z.number().nonnegative(), hangerSpacingFt: z.number().positive(), taxRate: z.number().nonnegative() }) });
+export const settingsSchema: z.ZodType<Settings> = z.object({ companyName: z.string().min(1), phone: z.string(), email: z.string(), address: z.string(), logoDataUrl: z.string(), accentColor: z.string(), nextNumber: z.number().int().positive(), defaultLanguage: z.enum(['en','es']), showUnitPrices: z.boolean(), validityDays: z.number().int().positive(), depositRate: z.number().min(0).max(1), termsEn: z.string(), termsEs: z.string(), catalog: catalogSchema });
 
 export const templateEdges = (kind: 'rectangle' | 'l' | 'step'): Edge[] => {
   const points = kind === 'rectangle' ? [[2,2],[14,2],[14,10],[2,10]] : kind === 'l' ? [[2,2],[14,2],[14,7],[9,7],[9,12],[2,12]] : [[2,2],[15,2],[15,6],[12,6],[12,9],[8,9],[8,12],[2,12]];

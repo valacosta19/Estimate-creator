@@ -14,6 +14,14 @@ The visual identity and copy are original. The application reproduces the reques
 - Customer-facing notes and terms, handwritten approval, bilingual branded PDF, download, and Web Share.
 - PostgreSQL persistence, revision history, optimistic conflict detection, IndexedDB cache/offline mutation queue, JSON export/import, and daily database backups.
 
+## How the estimate is calculated
+
+- A new estimate starts at $0. Select gutter sides on the guide or choose a template to activate its entire outline. The diagram is schematic. Enter the measured lengths in feet. Downspouts start at 10 ft and can be edited individually.
+- A change of direction between two connected active sides adds one corner. Each exposed end adds one end cap. A closed loop needs no end caps. Only downspouts on active sides count. Undo restores removed sides and their downspouts.
+- For each connected run, the app divides the combined length by the catalog hanger spacing and rounds up. The sealant allowance is one tube per six corners or end caps, rounded up. These are estimating rules and can be overridden on the materials screen.
+- Changing a unit price keeps the quantity linked to the drawing. Overriding a quantity keeps it fixed even when the drawing changes. The reset button restores the calculated quantity and catalog price for that line. Existing estimates keep their saved materials until edited.
+- Each line rounds to cents before summing. Additional charges enter the subtotal. The discount is a dollar amount capped at the subtotal. Tax applies after the discount, and the deposit is a percentage of the final total.
+
 ## Local development
 
 Requirements: Node.js 22+ and npm. PostgreSQL is optional locally; without `DATABASE_URL`, the API intentionally uses an in-memory repository so the complete UI can be evaluated immediately.

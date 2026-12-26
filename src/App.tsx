@@ -1,28 +1,50 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, ChevronRight, CircleDollarSign, CloudOff, Download, FileText, Grid3X3, ImageUp, LogOut, PencilRuler, Plus, RotateCcw, Search, Settings as SettingsIcon, Share2, Trash2, UserRound, Wrench, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Check, ChevronRight, CircleDollarSign, CloudOff, Download, FileText, Grid3X3, ImageUp, LogOut, Plus, RotateCcw, Search, Settings as SettingsIcon, Share2, Trash2, UserRound, Wrench } from 'lucide-react';
 import { api } from './api'; import { clearOffline, flushQueue, queueCount } from './offline';
-import { calculateMaterials, gutterFeet, polygonArea, totals } from '../shared/calculations';
+import { calculateMaterials, depositAmount, totals, updateMaterials } from '../shared/calculations';
 import { copy, type Copy } from './i18n';
 import { formatDay, formatLongDate, formatMoney, formatMonth, formatShortDate } from './locale';
-import { closeOrthogonalPoints, edgesFromPoints, nearestPointOnEdges, orthogonalPoint, snapPoint } from '../shared/geometry';
-import { defaultSettings, templateEdges, type Edge, type Language, type Point, type Quote, type Settings } from '../shared/domain';
-import { clientPointToSvg } from './roofCoordinates';
+import { customerSchema, defaultSettings, templateEdges, type Edge, type Language, type Quote, type Settings } from '../shared/domain';
+import './editor.css';
+import { DrawingStep } from './DrawingStep';
+import { PricingStep } from './PricingStep';
+import { NumberInput, percent, validNumbers } from './NumberInput';
 
 type View='dashboard'|'quotes'|'editor'|'settings';
 const emptyCustomer={name:'',phone:'',email:'',address:'',city:'',state:'',zip:''};
 const isoDay=(d=new Date())=>d.toISOString().slice(0,10);
-function newQuote(s:Settings,number:string):Quote{const now=new Date().toISOString();const notes=s.defaultLanguage==='es'?'Retirar las canaletas existentes según sea necesario. Suministrar e instalar canaletas continuas y bajadas. Limpiar el área al finalizar.':'Remove existing gutters as needed. Furnish and install seamless gutters and downspouts. Clean work area on completion.';return{id:crypto.randomUUID(),number,customer:{...emptyCustomer},language:s.defaultLanguage,status:'pending',scheduledFor:null,createdAt:now,updatedAt:now,version:0,edges:templateEdges('rectangle'),downspouts:[],materials:[],extras:[],notes,terms:s.defaultLanguage==='es'?s.termsEs:s.termsEn,discount:0,taxRate:s.catalog.taxRate,depositRate:s.depositRate};}
+function defaultsFor(language: Language, s: Settings) {
+  return { notes: copy[language].defaultNotes, terms: language === 'es' ? s.termsEs : s.termsEn };
+}
+
+function newQuote(s: Settings, number: string): Quote {
+  // A template is just a guide until the estimator selects the gutter runs.
+  const edges = templateEdges('rectangle').map(edge => ({ ...edge, gutter: false }));
+  const now = new Date().toISOString();
+  return {
+    id: crypto.randomUUID(), number, customer: { ...emptyCustomer }, language: s.defaultLanguage,
+    status: 'pending', scheduledFor: null, createdAt: now, updatedAt: now, version: 0,
+    edges, downspouts: [], materials: calculateMaterials(edges, [], s), extras: [],
+    ...defaultsFor(s.defaultLanguage, s), discount: 0, taxRate: s.catalog.taxRate, depositRate: s.depositRate
+  };
+}
 
 export default function App(){
   const[auth,setAuth]=useState<'loading'|'setup'|'login'|'ready'>('loading');const[setupTokenRequired,setSetupTokenRequired]=useState(false);const[lang,setLang]=useState<Language>('en');const[view,setView]=useState<View>('dashboard');const[quotes,setQuotes]=useState<Quote[]>([]);const[settings,setSettings]=useState<Settings>(defaultSettings);const[active,setActive]=useState<Quote|null>(null);const[activeBase,setActiveBase]=useState('');const[online,setOnline]=useState(navigator.onLine);const[pending,setPending]=useState(0);const[toast,setToast]=useState('');const t:Copy=copy[lang];
   const dirty=view==='editor'&&active!==null&&JSON.stringify(active)!==activeBase;
-  const load=async()=>{const data=await api.load();setQuotes(data.quotes);setSettings(data.settings);setLang(data.settings.defaultLanguage);setPending(await queueCount());};
+  useEffect(() => { document.documentElement.lang = lang; }, [lang]);
+  useEffect(() => { window.scrollTo(0, 0); }, [view]);
+  const load=async(override?: Language)=>{const data=await api.load();setQuotes(data.quotes);setSettings(data.settings);setLang(override ?? data.settings.defaultLanguage);setPending(await queueCount());};
   useEffect(()=>{api.setupStatus().then(async s=>{setSetupTokenRequired(s.setupTokenRequired);if(!s.configured)setAuth('setup');else try{await api.session();setAuth('ready');await load();}catch{setAuth('login');}}).catch(()=>setAuth('login'));},[]);
   useEffect(()=>{const on=async()=>{setOnline(true);const conflicts=await flushQueue();setPending(await queueCount());if(conflicts.length)setToast(t.conflict);if(auth==='ready')load();};const off=()=>setOnline(false);addEventListener('online',on);addEventListener('offline',off);return()=>{removeEventListener('online',on);removeEventListener('offline',off)}},[auth,lang]);
   useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(dirty){event.preventDefault();event.returnValue=''}};addEventListener('beforeunload',warn);return()=>removeEventListener('beforeunload',warn)},[dirty]);
-  if(auth!=='ready')return <Auth mode={auth} setupTokenRequired={setupTokenRequired} lang={lang} setLang={setLang} onDone={async()=>{setAuth('ready');await load();}}/>;
+  if(auth!=='ready')return <Auth mode={auth} setupTokenRequired={setupTokenRequired} lang={lang} setLang={setLang} onDone={async()=>{setAuth('ready');await load(lang);}}/>;
   const navigate=(next:View)=>{if(dirty&&!confirm(t.unsavedConfirm))return;setActive(null);setActiveBase('');setView(next)};
-  const open=(q:Quote)=>{const draft=structuredClone(q);setActive(draft);setActiveBase(JSON.stringify(draft));setView('editor')};
+  const open=(q:Quote)=>{const draft=structuredClone(q);
+    if (!draft.materials.length && !draft.lockedAt) {
+      draft.materials = calculateMaterials(draft.edges, draft.downspouts, { catalog: draft.catalogSnapshot ?? settings.catalog });
+    }
+    setActive(draft);setActiveBase(JSON.stringify(draft));setView('editor')};
   const create=async()=>{try{const {number}=await api.reserveQuoteNumber();setSettings(current=>({...current,nextNumber:Math.max(current.nextNumber,Number(number)+1)}));open(newQuote(settings,number))}catch(error:any){if(!navigator.onLine||!error?.status){const number=String(settings.nextNumber);setSettings(current=>({...current,nextNumber:current.nextNumber+1}));open(newQuote(settings,number))}else setToast(t.createFailed)}};
   const save=async(q:Quote)=>{const saved=await api.saveQuote(q);setQuotes(x=>[saved,...x.filter(i=>i.id!==saved.id)]);setActive(saved);setActiveBase(JSON.stringify(saved));setPending(await queueCount());setToast(navigator.onLine?t.saved:t.savedOffline);return saved;};
   const logout=async()=>{if(dirty&&!confirm(t.unsavedConfirm))return;await api.logout();await clearOffline();setAuth('login');};
@@ -30,7 +52,7 @@ export default function App(){
     <aside className="rail"><Brand name={settings.companyName} logo={settings.logoDataUrl}/><nav><Nav active={view==='dashboard'} icon={<Grid3X3/>} label={t.dashboard} onClick={()=>navigate('dashboard')}/><Nav active={view==='quotes'} icon={<FileText/>} label={t.quotes} onClick={()=>navigate('quotes')}/><Nav active={view==='settings'} icon={<SettingsIcon/>} label={t.settings} onClick={()=>navigate('settings')}/></nav><div className="rail-foot"><button className="lang" onClick={()=>setLang(lang==='en'?'es':'en')}>{lang==='en'?'ES':'EN'}</button><button className="icon-button" aria-label={t.logout} title={t.logout} onClick={logout}><LogOut/></button></div></aside>
     <main>{!online&&<div className="network"><CloudOff/> {t.offline}</div>}{pending>0&&online&&<div className="network syncing">{t.syncing} · {pending}</div>}
       {view==='dashboard'&&<Dashboard quotes={quotes} t={t} lang={lang} onOpen={open} onNew={create}/>} {view==='quotes'&&<Quotes quotes={quotes} t={t} lang={lang} onOpen={open} onNew={create}/>} {view==='editor'&&active&&<Editor quote={active} settings={settings} t={t} lang={lang} onBack={()=>navigate('quotes')} onSave={save} onChange={setActive} onDelete={async()=>{if(active.version>0)await api.deleteQuote(active.id);setQuotes(q=>q.filter(x=>x.id!==active.id));setActive(null);setActiveBase('');setView('quotes')}}/>} {view==='settings'&&<SettingsView value={settings} t={t} onSave={async s=>{const saved=await api.saveSettings(s);setSettings(saved);setToast(t.settingsSaved);return saved}}/>}
-    </main><MobileNav view={view} navigate={navigate} t={t}/>{toast&&<div className="toast" role="status" onAnimationEnd={()=>setToast('')}><Check/> {toast}</div>}
+    </main>{view!=='editor'&&<MobileNav view={view} navigate={navigate} t={t}/>}{toast&&<div className="toast" role="status" onAnimationEnd={()=>setToast('')}><Check/> {toast}</div>}
   </div>
 }
 
@@ -40,48 +62,180 @@ function Nav({active,icon,label,onClick}:{active:boolean;icon:any;label:string;o
 function MobileNav({view,navigate,t}:{view:View;navigate:(v:View)=>void;t:Copy}){return <nav className="mobile-nav"><Nav active={view==='dashboard'} icon={<Grid3X3/>} label={t.dashboard} onClick={()=>navigate('dashboard')}/><Nav active={view==='quotes'} icon={<FileText/>} label={t.quotes} onClick={()=>navigate('quotes')}/><Nav active={view==='settings'} icon={<SettingsIcon/>} label={t.settings} onClick={()=>navigate('settings')}/></nav>}
 
 function PageHead({kicker,title,action}:{kicker:string;title:string;action?:any}){return <header className="page-head"><div><p className="eyebrow">{kicker}</p><h1>{title}</h1></div>{action}</header>}
-function Dashboard({quotes,t,lang,onOpen,onNew}:{quotes:Quote[];t:Copy;lang:Language;onOpen:(q:Quote)=>void;onNew:()=>void}){const today=isoDay();const week=new Date();week.setDate(week.getDate()+7);const upcoming=quotes.filter(q=>q.scheduledFor&&q.scheduledFor>=today&&q.scheduledFor<=isoDay(week)).sort((a,b)=>(a.scheduledFor||'').localeCompare(b.scheduledFor||''));const stats=[{label:t.pending,value:quotes.filter(q=>q.status==='pending').length},{label:t.approved,value:quotes.filter(q=>q.status==='approved').length},{label:t.next7,value:upcoming.length},{label:t.completed,value:quotes.filter(q=>q.status==='completed').length}];return <section className="page"><PageHead kicker={formatLongDate(new Date(),lang)} title={t.dashboard} action={<button className="primary" onClick={onNew}><Plus/>{t.newQuote}</button>}/><div className="stats">{stats.map((s,i)=><div className="stat" key={s.label}><span>0{i+1}</span><strong>{s.value}</strong><p>{s.label}</p></div>)}</div><div className="section-title"><h2>{t.next7}</h2><span>{upcoming.length} {t.jobs.toUpperCase()}</span></div><div className="job-board">{upcoming.length?upcoming.map(q=><JobCard key={q.id} q={q} t={t} lang={lang} onClick={()=>onOpen(q)}/>):<Empty t={t} onNew={onNew}/>}</div></section>}
+function Dashboard({quotes,t,lang,onOpen,onNew}:{quotes:Quote[];t:Copy;lang:Language;onOpen:(q:Quote)=>void;onNew:()=>void}){const today=isoDay();const week=new Date();week.setDate(week.getDate()+7);const upcoming=quotes.filter(q=>q.scheduledFor&&q.scheduledFor>=today&&q.scheduledFor<=isoDay(week)).sort((a,b)=>(a.scheduledFor||'').localeCompare(b.scheduledFor||''));const stats=[{label:t.pending,value:quotes.filter(q=>q.status==='pending').length},{label:t.approved,value:quotes.filter(q=>q.status==='approved').length},{label:t.next7,value:upcoming.length},{label:t.completed,value:quotes.filter(q=>q.status==='completed').length}];return <section className="page"><PageHead kicker={formatLongDate(new Date(),lang)} title={t.dashboard} action={<button className="primary" aria-label={t.newQuote} onClick={onNew}><Plus/>{t.newQuote}</button>}/><div className="stats">{stats.map((s,i)=><div className="stat" key={s.label}><span>0{i+1}</span><strong>{s.value}</strong><p>{s.label}</p></div>)}</div><div className="section-title"><h2>{t.next7}</h2><span>{upcoming.length} {t.jobs.toUpperCase()}</span></div><div className="job-board">{upcoming.length?upcoming.map(q=><JobCard key={q.id} q={q} t={t} lang={lang} onClick={()=>onOpen(q)}/>):<Empty t={t} onNew={onNew}/>}</div></section>}
 function JobCard({q,t,lang,onClick}:{q:Quote;t:Copy;lang:Language;onClick:()=>void}){const total=totals(q.materials,q.extras,q.discount,q.taxRate).total;return <button className="job-card" onClick={onClick}><div className={`date-block ${q.scheduledFor?'':'unscheduled'}`}>{q.scheduledFor?<><b>{formatDay(q.scheduledFor,lang)}</b><span>{formatMonth(q.scheduledFor,lang)}</span></>:<><b>—</b><span>{t.unscheduled}</span></>}</div><div><small>#{q.number} · {(t as any)[q.status]}</small><h3>{q.customer.name||t.untitled}</h3><p>{q.customer.address||t.addressPending}</p></div><strong>{formatMoney(total,lang)}</strong><ChevronRight/></button>}
 function Empty({t,onNew}:{t:Copy;onNew:()=>void}){return <div className="empty"><Wrench/><h3>{t.noJobs}</h3><p>{t.noJobsBody}</p><button className="secondary" onClick={onNew}><Plus/>{t.newQuote}</button></div>}
-function Quotes({quotes,t,lang,onOpen,onNew}:{quotes:Quote[];t:Copy;lang:Language;onOpen:(q:Quote)=>void;onNew:()=>void}){const[filter,setFilter]=useState('all');const[q,setQ]=useState('');const shown=quotes.filter(x=>(filter==='all'||x.status===filter)&&`${x.number} ${x.customer.name} ${x.customer.address}`.toLowerCase().includes(q.toLowerCase()));return <section className="page"><PageHead kicker={t.pipeline} title={t.quotes} action={<button className="primary" onClick={onNew}><Plus/>{t.newQuote}</button>}/><div className="filters"><label className="search"><Search/><input placeholder={t.search} value={q} onChange={e=>setQ(e.target.value)}/></label><div className="pills">{['all','pending','approved','scheduled','completed'].map(f=><button key={f} className={filter===f?'active':''} onClick={()=>setFilter(f)}>{(t as any)[f]}</button>)}</div></div><div className="quote-list">{shown.map(item=><JobCard key={item.id} q={item} t={t} lang={lang} onClick={()=>onOpen(item)}/>)}{!shown.length&&<Empty t={t} onNew={onNew}/>}</div></section>}
+function Quotes({quotes,t,lang,onOpen,onNew}:{quotes:Quote[];t:Copy;lang:Language;onOpen:(q:Quote)=>void;onNew:()=>void}){const[filter,setFilter]=useState('all');const[q,setQ]=useState('');const shown=quotes.filter(x=>(filter==='all'||x.status===filter)&&`${x.number} ${x.customer.name} ${x.customer.address}`.toLowerCase().includes(q.toLowerCase()));return <section className="page"><PageHead kicker={t.pipeline} title={t.quotes} action={<button className="primary" aria-label={t.newQuote} onClick={onNew}><Plus/>{t.newQuote}</button>}/><div className="filters"><label className="search"><Search/><input placeholder={t.search} value={q} onChange={e=>setQ(e.target.value)}/></label><div className="pills">{['all','pending','approved','scheduled','completed'].map(f=><button key={f} className={filter===f?'active':''} onClick={()=>setFilter(f)}>{(t as any)[f]}</button>)}</div></div><div className="quote-list">{shown.map(item=><JobCard key={item.id} q={item} t={t} lang={lang} onClick={()=>onOpen(item)}/>)}{!shown.length&&<Empty t={t} onNew={onNew}/>}</div></section>}
 
-function Editor({quote,settings,t,lang,onBack,onSave,onChange,onDelete}:{quote:Quote;settings:Settings;t:Copy;lang:Language;onBack:()=>void;onSave:(q:Quote)=>Promise<Quote>;onChange:(q:Quote)=>void;onDelete:()=>Promise<void>}){
-  const[step,setStep]=useState(0);const[saving,setSaving]=useState(false);const savingRef=useRef(false);const[error,setError]=useState('');const steps=[t.customer,t.drawing,t.pricing,t.notes,t.review];
-  const set=(p:Partial<Quote>)=>{setError('');onChange({...quote,...p})};const recalc=(edges=quote.edges,downspouts=quote.downspouts)=>set({edges,downspouts,materials:calculateMaterials(edges,downspouts,settings)});
-  useEffect(()=>{let initial=quote;if(!initial.materials.length)initial={...initial,materials:calculateMaterials(initial.edges,initial.downspouts,settings)};if(initial.status==='scheduled'&&!initial.scheduledFor)initial={...initial,status:initial.signature?'approved':'pending'};if(initial!==quote)onChange(initial)},[]);
-  const validateCustomer=()=>{if(!quote.customer.name.trim()){setError(t.customerRequired);setStep(0);setTimeout(()=>document.getElementById('customer-name')?.focus());return false}if(quote.customer.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(quote.customer.email)){setError(t.emailInvalid);setStep(0);setTimeout(()=>document.getElementById('customer-email')?.focus());return false}return true};
-  const persist=async()=>{if(savingRef.current||!validateCustomer())return null;savingRef.current=true;setSaving(true);setError('');try{return await onSave({...quote,status:quote.status==='scheduled'&&!quote.scheduledFor?(quote.signature?'approved':'pending'):quote.status,catalogSnapshot:quote.catalogSnapshot??structuredClone(settings.catalog)})}catch(e:any){setError(e.status===423?t.lockedError:e.status===409?t.conflict:t.saveFailed);return null}finally{savingRef.current=false;setSaving(false)}};
-  const goTo=(next:number)=>{if(next>0&&!validateCustomer())return;setStep(next)};
-  const remove=async()=>{if(savingRef.current||!confirm(t.deleteConfirm))return;savingRef.current=true;setSaving(true);setError('');try{await onDelete()}catch(e:any){setError(e.status===409||e.status===423?t.lockedDelete:t.deleteFailed)}finally{savingRef.current=false;setSaving(false)}};
-  const tt=totals(quote.materials,quote.extras,quote.discount,quote.taxRate);
-  return <section className="editor"><header className="editor-head"><button className="icon-button" aria-label={t.back} title={t.back} onClick={onBack}><ArrowLeft/></button><div><p className="eyebrow">{t.estimateLabel.toUpperCase()} #{quote.number}</p><h1>{quote.customer.name||t.newQuote}</h1></div><div className="editor-actions"><button className="danger icon-button" aria-label={t.deleteQuote} title={t.deleteQuote} disabled={saving} onClick={remove}><Trash2/></button><button className="primary" disabled={saving} onClick={persist}><Check/>{saving?t.saving:t.save}</button></div></header><div className="stepper">{steps.map((s,i)=><button className={step===i?'active':step>i?'done':''} onClick={()=>goTo(i)} key={s}><span>{step>i?<Check/>:i+1}</span>{s}</button>)}</div>{error&&<p className="editor-error error" role="alert">{error}</p>}<div className="editor-body">
-  {step===0&&<CustomerStep q={quote} set={set} t={t} invalidName={error===t.customerRequired}/>} {step===1&&<DrawingStep q={quote} recalc={recalc} t={t}/>} {step===2&&<PricingStep q={quote} set={set} total={tt} t={t} lang={lang}/>} {step===3&&<NotesStep q={quote} set={set} t={t}/>} {step===4&&<ReviewStep q={quote} set={set} persist={persist} total={tt.total} t={t} lang={lang}/>}</div><footer className="editor-foot"><button className="secondary" disabled={step===0||saving} onClick={()=>setStep(step-1)}>{t.back}</button><div className="running-total"><span>{t.total}</span><strong>{formatMoney(tt.total,lang)}</strong></div>{step<4?<button className="primary" disabled={saving} onClick={()=>goTo(step+1)}>{t.next}<ChevronRight/></button>:<button className="primary" disabled={saving} onClick={persist}>{saving?t.saving:t.save}<Check/></button>}</footer></section>
-}
-function CustomerStep({q,set,t,invalidName}:{q:Quote;set:(p:Partial<Quote>)=>void;t:Copy;invalidName:boolean}){const customer=(p:any)=>set({customer:{...q.customer,...p}});return <div className="form-panel"><div className="panel-title"><UserRound/><div><p className="eyebrow">01 / {t.contact.toUpperCase()}</p><h2>{t.customer}</h2></div></div><div className="form-grid"><label className="wide">{t.customer}<input id="customer-name" aria-invalid={invalidName} required value={q.customer.name} onChange={e=>customer({name:e.target.value})}/></label><label>{t.email}<input id="customer-email" type="email" value={q.customer.email} onChange={e=>customer({email:e.target.value})}/></label><label>{t.phone}<input value={q.customer.phone} onChange={e=>customer({phone:e.target.value})}/></label><label className="wide">{t.address}<input value={q.customer.address} onChange={e=>customer({address:e.target.value})}/></label><label>{t.city}<input value={q.customer.city} onChange={e=>customer({city:e.target.value})}/></label><label>{t.state}<input value={q.customer.state} maxLength={2} onChange={e=>customer({state:e.target.value.toUpperCase()})}/></label><label>{t.zip}<input value={q.customer.zip} onChange={e=>customer({zip:e.target.value})}/></label><label>{t.language}<select value={q.language} onChange={e=>set({language:e.target.value as Language})}><option value="en">English</option><option value="es">Español</option></select></label><label>{t.schedule}<input type="date" value={q.scheduledFor||''} onChange={e=>set({scheduledFor:e.target.value||null,status:e.target.value?'scheduled':q.status==='scheduled'?(q.signature?'approved':'pending'):q.status})}/></label><label>{t.status}<select value={q.status} onChange={e=>set({status:e.target.value as Quote['status'],lockedAt:e.target.value==='completed'?new Date().toISOString():undefined})}><option value="pending">{t.pending}</option><option value="approved">{t.approved}</option><option value="scheduled" disabled={!q.scheduledFor}>{t.scheduled}</option><option value="completed">{t.completed}</option></select></label></div></div>}
-
-function DrawingStep({q,recalc,t}:{q:Quote;recalc:(e?:Edge[],d?:Quote['downspouts'])=>void;t:Copy}){
-  type Snapshot={edges:Edge[];downspouts:Quote['downspouts']};
-  const history=useRef<Snapshot[]>([]);const[mode,setMode]=useState<'select'|'draw'|'downspout'>('select');const[points,setPoints]=useState<Point[]>([]);
-  const remember=()=>history.current.push({edges:structuredClone(q.edges),downspouts:structuredClone(q.downspouts)});
-  const useTemplate=(kind:'rectangle'|'l'|'step')=>{remember();setMode('select');setPoints([]);recalc(templateEdges(kind),[])};
-  const startCustom=()=>{remember();setPoints([]);setMode('draw');recalc([],[])};
-  const finish=()=>{if(points.length<3)return;const closed=closeOrthogonalPoints(points);setPoints(closed);setMode('select');recalc(edgesFromPoints(points,true),q.downspouts)};
-  const toggle=(id:string)=>recalc(q.edges.map(edge=>edge.id===id?{...edge,gutter:!edge.gutter}:edge),q.downspouts);
-  const place=(raw:Point)=>{
-    if(mode==='downspout'){const point=nearestPointOnEdges(raw,q.edges);if(point){remember();recalc(q.edges,[...q.downspouts,{id:crypto.randomUUID(),...point,lengthFt:10}]);setMode('select')}return;}
-    if(mode!=='draw')return;
-    if(points.length>=3&&Math.hypot(raw.x-points[0].x,raw.y-points[0].y)<.75){finish();return;}
-    const point=points.length?orthogonalPoint(points.at(-1)!,raw):snapPoint(raw);if(points.at(-1)?.x===point.x&&points.at(-1)?.y===point.y)return;
-    const next=[...points,point];setPoints(next);recalc(edgesFromPoints(next),q.downspouts);
+function Editor({quote, settings, t, lang, onBack, onSave, onChange, onDelete}: {
+  quote: Quote; settings: Settings; t: Copy; lang: Language; onBack: () => void;
+  onSave: (q: Quote) => Promise<Quote>; onChange: (q: Quote) => void; onDelete: () => Promise<void>;
+}) {
+  const [step, setStep] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [error, setError] = useState('');
+  const [drawing, setDrawing] = useState(false);
+  const steps = [t.customer, t.drawing, t.pricing, t.notes, t.review];
+  const catalog = quote.catalogSnapshot ?? settings.catalog;
+  const set = (patch: Partial<Quote>) => {
+    setError('');
+    onChange({ ...quote, ...patch });
   };
-  const undo=()=>{if(mode==='draw'&&points.length){const next=points.slice(0,-1);setPoints(next);recalc(edgesFromPoints(next),q.downspouts);return}const previous=history.current.pop();if(previous){setMode('select');setPoints([]);recalc(previous.edges,previous.downspouts)}};
-  const clear=()=>{remember();setMode('select');setPoints([]);recalc([],[])};
-  return <div className="drawing-layout"><div className="tool-panel"><p className="eyebrow">{t.template}</p>{(['rectangle','l','step'] as const).map((kind,index)=><button className="shape-button" onClick={()=>useTemplate(kind)} key={kind}><span className={`mini-shape shape-${index}`}/>{kind==='l'?t.lShape:kind==='step'?t.step:t.rectangle}</button>)}<button className={`shape-button ${mode==='draw'?'active':''}`} onClick={startCustom}><PencilRuler/>{t.customOutline}</button>{mode==='draw'&&<><p className="draw-help">{t.drawInstructions}</p><button className="secondary" disabled={points.length<3} onClick={finish}><Check/>{t.finishOutline}</button></>}<hr/><button className={`secondary ${mode==='downspout'?'active':''}`} disabled={!q.edges.length} onClick={()=>setMode(mode==='downspout'?'select':'downspout')}><Plus/>{mode==='downspout'?t.placingDownspout:t.addDownspout}</button><button className="text-button" onClick={undo}><RotateCcw/>{t.undo}</button><button className="text-button danger" onClick={clear}><Trash2/>{t.clear}</button></div><div><RoofCanvas edges={q.edges} points={points} downspouts={q.downspouts} mode={mode} toggle={toggle} place={place}/><div className="measure-strip"><div><strong>{gutterFeet(q.edges).toFixed(1)}</strong><span>{t.feet}</span></div><div><strong>{polygonArea(q.edges).toFixed(0)}</strong><span>{t.area}</span></div><div><strong>{q.downspouts.length}</strong><span>{t.downspouts}</span></div></div><div className="edge-list">{q.edges.map((edge,index)=><label key={edge.id}><input type="checkbox" checked={edge.gutter} onChange={()=>toggle(edge.id)}/><span>{t.side} {index+1}</span><input type="number" step=".5" value={edge.lengthFt??Math.abs(edge.end.x-edge.start.x)+Math.abs(edge.end.y-edge.start.y)} onChange={event=>recalc(q.edges.map(item=>item.id===edge.id?{...item,lengthFt:Number(event.target.value)}:item),q.downspouts)}/><small>ft</small></label>)}</div></div></div>
+  const changeLanguage = (language: Language) => {
+    const old = defaultsFor(quote.language, settings);
+    const next = defaultsFor(language, settings);
+    set({
+      language,
+      notes: quote.notes === old.notes ? next.notes : quote.notes,
+      terms: quote.terms === old.terms ? next.terms : quote.terms
+    });
+  };
+  const recalc = (edges: Edge[], downspouts: Quote['downspouts']) => {
+    const calculated = calculateMaterials(edges, downspouts, { catalog });
+    set({ edges, downspouts, materials: updateMaterials(calculated, quote.materials) });
+  };
+  const changeStep = (next: number) => {
+    setStep(next);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+  const validate = () => {
+    if (drawing) {
+      setError(t.finishFirst);
+      return false;
+    }
+    if (!validNumbers()) return false;
+    const customer = quote.customer;
+    const missing = !customer.name.trim();
+    if (missing || (customer.email && !customerSchema.shape.email.safeParse(customer.email).success)) {
+      setError(missing ? t.customerRequired : t.emailInvalid);
+      changeStep(0);
+      requestAnimationFrame(() => document.getElementById(missing ? 'customer-name' : 'customer-email')?.focus());
+      return false;
+    }
+    return true;
+  };
+  const persist = async () => {
+    if (savingRef.current || !validate()) return null;
+    savingRef.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      return await onSave({
+        ...quote,
+        status: quote.status === 'scheduled' && !quote.scheduledFor
+          ? (quote.signature ? 'approved' : 'pending') : quote.status,
+        catalogSnapshot: catalog
+      });
+    } catch (e: any) {
+      setError(e.status === 423 ? t.lockedError : e.status === 409 ? t.conflict : t.saveFailed);
+      return null;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+  const goTo = (next: number) => {
+    if (next === step || !validate()) return;
+    setError('');
+    changeStep(next);
+  };
+  const remove = async () => {
+    if (savingRef.current || !confirm(t.deleteConfirm)) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      await onDelete();
+    } catch (e: any) {
+      setError(e.status === 409 || e.status === 423 ? t.lockedDelete : t.deleteFailed);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+  const tt = totals(quote.materials, quote.extras, quote.discount, quote.taxRate);
+  return <section className="editor">
+    <header className="editor-head">
+      <button className="icon-button" aria-label={t.exitEditor} title={t.exitEditor} onClick={onBack}><ArrowLeft/></button>
+      <div><p className="eyebrow">{t.estimateLabel} #{quote.number}</p><h1>{quote.customer.name || t.newQuote}</h1></div>
+      <div className="editor-actions">
+        <button className="danger icon-button" aria-label={t.deleteQuote} title={t.deleteQuote}
+          disabled={saving} onClick={remove}><Trash2/></button>
+        <button className="primary" aria-label={t.save} disabled={saving} onClick={persist}>
+          <Check/>{saving ? t.saving : t.save}</button>
+      </div>
+    </header>
+    <nav className="stepper" aria-label={t.stepLabel}>{steps.map((label, i) =>
+      <button key={label} className={step === i ? 'active' : step > i ? 'done' : ''}
+        aria-current={step === i ? 'step' : undefined} aria-label={label} disabled={saving}
+        onClick={() => goTo(i)}><span>{step > i ? <Check/> : i + 1}</span>{label}</button>)}
+    </nav>
+    <div className="step-caption">{t.stepLabel} {step + 1} / {steps.length} · {steps[step]}</div>
+    {error && <p className="editor-error error" role="alert">{error}</p>}
+    <div className="editor-body">
+      {step === 0 && <CustomerStep q={quote} set={set} t={t} changeLanguage={changeLanguage} error={error}/>}
+      {step === 1 && <DrawingStep q={quote} recalc={recalc} t={t} drawing={drawing}
+        setDrawing={value => { setDrawing(value); setError(''); }}/>}
+      {step === 2 && <PricingStep q={quote} set={set} total={tt} t={t} lang={lang}
+        calculated={calculateMaterials(quote.edges, quote.downspouts, { catalog })}/>}
+      {step === 3 && <NotesStep q={quote} set={set} t={t}/>}
+      {step === 4 && <ReviewStep q={quote} set={set} persist={persist} total={tt.total} t={t} lang={lang}/>}
+    </div>
+    <footer className="editor-foot">
+      <button className="secondary" disabled={step === 0 || saving} onClick={() => goTo(step - 1)}>{t.back}</button>
+      <div className="running-total"><span>{t.total}</span><strong>{formatMoney(tt.total, lang)}</strong></div>
+      {step < 4 ? <button className="primary" disabled={saving} onClick={() => goTo(step + 1)}>{t.next}<ChevronRight/></button>
+        : <button className="primary" disabled={saving} onClick={persist}>{saving ? t.saving : t.shortSave}<Check/></button>}
+    </footer>
+  </section>;
 }
-function RoofCanvas({edges,points,downspouts,mode,toggle,place}:{edges:Edge[];points:Point[];downspouts:Quote['downspouts'];mode:'select'|'draw'|'downspout';toggle:(id:string)=>void;place:(point:Point)=>void}){const point=(event:React.PointerEvent<SVGSVGElement>)=>{if(!event.isPrimary)return;const mapped=clientPointToSvg(event.currentTarget,event.clientX,event.clientY);if(mapped)place(mapped)};return <svg className={`roof-canvas mode-${mode}`} viewBox="0 0 18 15" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Roof plan" onPointerDown={point}><defs><pattern id="grid" width="1" height="1" patternUnits="userSpaceOnUse"><path d="M 1 0 L 0 0 0 1" fill="none" stroke="currentColor" strokeWidth=".025"/></pattern></defs><rect width="18" height="15" fill="url(#grid)"/>{edges.map(edge=><line key={edge.id} x1={edge.start.x} y1={edge.start.y} x2={edge.end.x} y2={edge.end.y} onPointerDown={event=>{if(mode==='select'){event.stopPropagation();toggle(edge.id)}}} className={edge.gutter?'gutter on':'gutter'}/>)}{(mode==='draw'?points:edges.map(edge=>edge.start)).map((vertex,index)=><circle key={`${vertex.x}-${vertex.y}-${index}`} className={mode==='draw'&&index===0?'vertex first':'vertex'} cx={vertex.x} cy={vertex.y} r={mode==='draw'?'.2':'.12'}/>)}{downspouts.map(downspout=><g key={downspout.id} className="downspout"><circle cx={downspout.x} cy={downspout.y} r=".28"/><path d={`M${downspout.x-.12} ${downspout.y}h.24M${downspout.x} ${downspout.y-.12}v.24`}/></g>)}</svg>}
+function CustomerStep({ q, set, t, changeLanguage, error }: {
+  q: Quote; set: (patch: Partial<Quote>) => void; t: Copy;
+  changeLanguage: (language: Language) => void; error: string;
+}) {
+  const customer = (patch: Partial<Quote['customer']>) => set({ customer: { ...q.customer, ...patch } });
+  return <div className="form-panel">
+    <div className="panel-title"><UserRound/><div>
+      <p className="eyebrow">01 / {t.contact}</p><h2>{t.customer}</h2>
+    </div></div>
+    <div className="form-grid">
+      <label className="wide">{t.customer}
+        <input id="customer-name" aria-invalid={error === t.customerRequired} required
+          value={q.customer.name} onChange={e => customer({ name: e.target.value })}/>
+      </label>
+      <label>{t.email}<input id="customer-email" aria-invalid={error === t.emailInvalid} type="email"
+        value={q.customer.email} onChange={e => customer({ email: e.target.value })}/></label>
+      <label>{t.phone}<input type="tel" value={q.customer.phone} onChange={e => customer({ phone: e.target.value })}/></label>
+      <label className="wide">{t.address}<input value={q.customer.address} onChange={e => customer({ address: e.target.value })}/></label>
+      <label>{t.city}<input value={q.customer.city} onChange={e => customer({ city: e.target.value })}/></label>
+      <label>{t.state}<input value={q.customer.state} maxLength={2} onChange={e => customer({ state: e.target.value.toUpperCase() })}/></label>
+      <label>{t.zip}<input value={q.customer.zip} onChange={e => customer({ zip: e.target.value })}/></label>
+      <label>{t.language}
+        <select value={q.language} onChange={e => changeLanguage(e.target.value as Language)}>
+          <option value="en">English</option><option value="es">Español</option>
+        </select>
+      </label>
+      <label>{t.schedule}
+        <input type="date" value={q.scheduledFor || ''} onChange={({ target: { value } }) => set({
+          scheduledFor: value || null,
+          status: value ? 'scheduled' : q.status === 'scheduled' ? (q.signature ? 'approved' : 'pending') : q.status,
+          lockedAt: value ? undefined : q.lockedAt
+        })}/>
+      </label>
+      <label>{t.jobStatus}
+        <select value={q.status} onChange={({ target: { value } }) => set({
+          status: value as Quote['status'], lockedAt: value === 'completed' ? new Date().toISOString() : undefined
+        })}>
+          <option value="pending">{t.pending}</option><option value="approved">{t.approved}</option>
+          <option value="scheduled" disabled={!q.scheduledFor}>{t.scheduled}</option>
+          <option value="completed">{t.completed}</option>
+        </select>
+      </label>
+    </div>
+  </div>;
+}
 
-function materialName(id:string,fallback:string,t:Copy){return ({gutter:t.gutterPerFt.split(' /')[0],downspout:t.downspoutPerFt.split(' /')[0],hanger:t.hanger,corner:t.corner,'end-cap':t.endCap,sealant:t.sealant} as Record<string,string>)[id]||fallback}
-function PricingStep({q,set,total,t,lang}:{q:Quote;set:(p:Partial<Quote>)=>void;total:ReturnType<typeof totals>;t:Copy;lang:Language}){const mat=(id:string,p:any)=>set({materials:q.materials.map(x=>x.id===id?{...x,...p,automatic:false}:x)});return <div className="pricing-layout"><div className="form-panel"><div className="panel-title"><Wrench/><div><p className="eyebrow">03 / {t.takeoff.toUpperCase()}</p><h2>{t.materials}</h2></div></div><div className="line-items"><div className="line-head"><span>{t.description}</span><span>{t.quantity}</span><span>{t.price}</span><span>{t.amount}</span></div>{q.materials.map(item=><div className="line-item" key={item.id}><span>{materialName(item.id,item.name,t)}<small>{item.unit}</small></span><input type="number" value={item.quantity} onChange={e=>mat(item.id,{quantity:Number(e.target.value)})}/><input type="number" value={item.unitPrice} onChange={e=>mat(item.id,{unitPrice:Number(e.target.value)})}/><strong>{formatMoney(item.quantity*item.unitPrice,lang)}</strong></div>)}</div><div className="section-title compact"><h3>{t.extras}</h3><button className="text-button" onClick={()=>set({extras:[...q.extras,{id:crypto.randomUUID(),description:t.customCharge,quantity:1,unitPrice:0}]})}><Plus/>{t.addCharge}</button></div>{q.extras.map(extra=><div className="line-item" key={extra.id}><input value={extra.description} onChange={event=>set({extras:q.extras.map(item=>item.id===extra.id?{...item,description:event.target.value}:item)})}/><input type="number" value={extra.quantity} onChange={event=>set({extras:q.extras.map(item=>item.id===extra.id?{...item,quantity:Number(event.target.value)}:item)})}/><input type="number" value={extra.unitPrice} onChange={event=>set({extras:q.extras.map(item=>item.id===extra.id?{...item,unitPrice:Number(event.target.value)}:item)})}/><button className="icon-button" aria-label={t.removeCharge} title={t.removeCharge} onClick={()=>set({extras:q.extras.filter(item=>item.id!==extra.id)})}><X/></button></div>)}</div><div className="totals-card"><p className="eyebrow">{t.estimateSummary}</p><dl><div><dt>{t.subtotal}</dt><dd>{formatMoney(total.subtotal,lang)}</dd></div><div><dt>{t.discount}</dt><dd><input type="number" value={q.discount} onChange={e=>set({discount:Number(e.target.value)})}/></dd></div><div><dt>{t.tax}</dt><dd>{formatMoney(total.tax,lang)}</dd></div><div className="grand"><dt>{t.total}</dt><dd>{formatMoney(total.total,lang)}</dd></div><div><dt>{t.deposit}</dt><dd>{formatMoney(total.total*q.depositRate,lang)}</dd></div></dl></div></div>}
 function NotesStep({q,set,t}:{q:Quote;set:(p:Partial<Quote>)=>void;t:Copy}){return <div className="form-panel"><div className="panel-title"><FileText/><div><p className="eyebrow">04 / {t.scope.toUpperCase()}</p><h2>{t.notes}</h2></div></div><label>{t.customerScope}<textarea rows={8} value={q.notes} onChange={e=>set({notes:e.target.value})}/></label><label>{t.terms}<textarea rows={6} value={q.terms} onChange={e=>set({terms:e.target.value})}/></label></div>}
 function ReviewStep({q,set,persist,total,t,lang}:{q:Quote;set:(p:Partial<Quote>)=>void;persist:()=>Promise<Quote|null>;total:number;t:Copy;lang:Language}){
   const[signer,setSigner]=useState(q.signature?.signerName||'');const[hasStroke,setHasStroke]=useState(false);const[error,setError]=useState('');const[working,setWorking]=useState(false);const canvas=useRef<HTMLCanvasElement>(null);const drawing=useRef(false);
@@ -89,20 +243,31 @@ function ReviewStep({q,set,persist,total,t,lang}:{q:Quote;set:(p:Partial<Quote>)
   const start=(e:React.PointerEvent<HTMLCanvasElement>)=>{e.currentTarget.setPointerCapture(e.pointerId);drawing.current=true;const p=pos(e),c=canvas.current!.getContext('2d')!;c.beginPath();c.moveTo(p.x,p.y)};
   const move=(e:React.PointerEvent<HTMLCanvasElement>)=>{if(!drawing.current)return;e.preventDefault();const p=pos(e),c=canvas.current!.getContext('2d')!;c.lineWidth=3;c.lineCap='round';c.strokeStyle='#111';c.lineTo(p.x,p.y);c.stroke();setHasStroke(true)};
   const stop=()=>{drawing.current=false};
-  const accept=()=>{setError('');if(!signer.trim()){setError(t.signerRequired);return}if(!hasStroke){setError(t.signatureRequired);return}set({signature:{signerName:signer.trim(),dataUrl:canvas.current!.toDataURL(),signedAt:new Date().toISOString()},status:q.scheduledFor?'scheduled':'approved',catalogSnapshot:undefined})};
-  const saveAndPdf=async()=>{const saved=q.lockedAt?q:await persist();if(!saved)return null;return {saved,blob:await api.quotePdf(saved.id)}};
+  const accept=()=>{setError('');if(!signer.trim()){setError(t.signerRequired);return}if(!hasStroke){setError(t.signatureRequired);return}set({signature:{signerName:signer.trim(),dataUrl:canvas.current!.toDataURL(),signedAt:new Date().toISOString()},status:q.scheduledFor?'scheduled':'approved'})};
+  const saveAndPdf=async()=>{const saved=q.lockedAt&&q.version>0?q:await persist();if(!saved)return null;return {saved,blob:await api.quotePdf(saved.id)}};
   const downloadBlob=(blob:Blob,number:string)=>{const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=`estimate-${number}.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),0)};
   const download=async()=>{setWorking(true);setError('');try{const result=await saveAndPdf();if(result)downloadBlob(result.blob,result.saved.number)}catch{setError(t.pdfFailed)}finally{setWorking(false)}};
   const share=async()=>{setWorking(true);setError('');try{const result=await saveAndPdf();if(!result)return;const file=new File([result.blob],`estimate-${result.saved.number}.pdf`,{type:'application/pdf'});if(navigator.canShare?.({files:[file]}))await navigator.share({files:[file],title:`${t.estimateLabel} ${result.saved.number}`});else{downloadBlob(result.blob,result.saved.number);setError(t.shareFallback)}}catch(error:any){if(error?.name!=='AbortError')setError(t.shareFailed)}finally{setWorking(false)}};
   const signatureError=error===t.signerRequired||error===t.signatureRequired;
-  return <div className="review-layout"><div className="document-preview"><p className="eyebrow">{t.estimateLabel.toUpperCase()} #{q.number}</p><h2>{q.customer.name}</h2><p>{q.customer.address}, {q.customer.city} {q.customer.state}</p><hr/><div className="preview-metrics"><div><span>{t.total}</span><strong>{formatMoney(total,lang)}</strong></div><div><span>{t.deposit}</span><strong>{formatMoney(total*q.depositRate,lang)}</strong></div></div><p>{q.notes}</p><p className="action-help">{q.version===0?t.saveBeforePdf:t.pdfReady}</p><div className="document-actions"><button className="secondary" disabled={working} onClick={download}><Download/>{working?t.working:t.download}</button><button className="secondary" disabled={working} onClick={share}><Share2/>{t.share}</button></div>{error&&!signatureError&&<p className="error" role="alert">{error}</p>}</div><div className="signature-card"><p className="eyebrow">05 / {t.approval.toUpperCase()}</p><h2>{t.sign}</h2><label>{t.signer}<input value={signer} onChange={e=>setSigner(e.target.value)}/></label><canvas aria-label={t.signaturePad} ref={canvas} width="640" height="200" onPointerDown={start} onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onPointerLeave={stop}/><button className="primary" onClick={accept}><Check/>{t.accept}</button>{signatureError&&<p className="error" role="alert">{error}</p>}{q.signature&&<p className="signed"><Check/> {q.signature.signerName} · {formatShortDate(q.signature.signedAt,lang)}</p>}</div></div>
+  return <div className="review-layout"><div className="document-preview"><p className="eyebrow">{t.estimateLabel.toUpperCase()} #{q.number}</p><h2>{q.customer.name}</h2><p>{[q.customer.address,q.customer.city,q.customer.state].filter(Boolean).join(', ')}</p><hr/><div className="preview-metrics"><div><span>{t.total}</span><strong>{formatMoney(total,lang)}</strong></div><div><span>{t.deposit}</span><strong>{formatMoney(depositAmount(total,q.depositRate),lang)}</strong></div></div><p>{q.notes}</p><p>{q.terms}</p><p className="action-help">{q.version===0?t.saveBeforePdf:t.pdfReady}</p><div className="document-actions"><button className="secondary" disabled={working} onClick={download}><Download/>{working?t.working:t.download}</button><button className="secondary" disabled={working} onClick={share}><Share2/>{t.share}</button></div>{error&&!signatureError&&<p className="error" role="alert">{error}</p>}</div><div className="signature-card"><p className="eyebrow">05 / {t.approval.toUpperCase()}</p><h2>{t.sign}</h2><label>{t.signer}<input value={signer} onChange={e=>setSigner(e.target.value)}/></label><canvas aria-label={t.signaturePad} ref={canvas} width="640" height="200" onPointerDown={start} onPointerMove={move} onPointerUp={stop} onPointerCancel={stop} onPointerLeave={stop}/>
+      {hasStroke&&<button className="text-button" onClick={()=>{
+        const pad=canvas.current!;
+        pad.getContext('2d')!.clearRect(0, 0, pad.width, pad.height);
+        setHasStroke(false);
+      }}>{t.clearSignature}</button>}
+      <button className="primary" onClick={accept}><Check/>{t.accept}</button>{signatureError&&<p className="error" role="alert">{error}</p>}{q.signature&&<p className="signed"><Check/> {q.signature.signerName} · {formatShortDate(q.signature.signedAt,lang)}</p>}</div></div>
 }
 
 function SettingsView({value,t,onSave}:{value:Settings;t:Copy;onSave:(s:Settings)=>Promise<Settings>}){
   const[s,setS]=useState(value);const[logoError,setLogoError]=useState('');const[error,setError]=useState('');const[saving,setSaving]=useState(false);const savingRef=useRef(false);const set=(p:Partial<Settings>)=>{setError('');setS({...s,...p})};const cat=(p:Partial<Settings['catalog']>)=>set({catalog:{...s.catalog,...p}});
-  const save=async()=>{if(savingRef.current)return;savingRef.current=true;setSaving(true);setError('');try{setS(await onSave(s))}catch{setError(t.settingsFailed)}finally{savingRef.current=false;setSaving(false)}};
+  const save=async()=>{if(savingRef.current||!validNumbers())return;savingRef.current=true;setSaving(true);setError('');try{setS(await onSave(s))}catch{setError(t.settingsFailed)}finally{savingRef.current=false;setSaving(false)}};
   const restore=async(event:any)=>{const file=event.target.files?.[0];if(!file)return;setError('');try{const response=await fetch('/api/restore',{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:await file.text()});if(!response.ok)throw new Error();location.reload()}catch{setError(t.invalidBackup)}finally{event.target.value=''}};
   const uploadLogo=(event:any)=>{const file:File|undefined=event.target.files?.[0];if(!file)return;setLogoError('');if(!['image/png','image/jpeg'].includes(file.type)){setLogoError(t.logoInvalid);event.target.value='';return}if(file.size>2*1024*1024){setLogoError(t.logoTooLarge);event.target.value='';return}const reader=new FileReader();reader.onload=()=>set({logoDataUrl:String(reader.result)});reader.readAsDataURL(file)};
-  return <section className="page"><PageHead kicker={t.systemConfig} title={t.settings} action={<button className="primary" disabled={saving} onClick={save}><Check/>{saving?t.saving:t.saveSettings}</button>}/>{error&&<p className="error page-error" role="alert">{error}</p>}<div className="settings-grid"><div className="form-panel"><div className="panel-title"><SettingsIcon/><div><p className="eyebrow">01 / {t.identity.toUpperCase()}</p><h2>{t.company}</h2></div></div><div className="logo-field">{s.logoDataUrl?<img src={s.logoDataUrl} alt={t.logo}/>:<div className="logo-placeholder"><ImageUp/></div>}<div><strong>{t.logo}</strong><p>{t.logoHelp}</p><label className="secondary button"><ImageUp/>{t.logo}<input type="file" accept="image/png,image/jpeg" hidden onChange={uploadLogo}/></label>{s.logoDataUrl&&<button className="text-button danger" onClick={()=>set({logoDataUrl:''})}><Trash2/>{t.removeLogo}</button>}{logoError&&<p className="error" role="alert">{logoError}</p>}</div></div><div className="form-grid"><label className="wide">{t.companyName}<input value={s.companyName} onChange={e=>set({companyName:e.target.value})}/></label><label>{t.phone}<input value={s.phone} onChange={e=>set({phone:e.target.value})}/></label><label>{t.email}<input value={s.email} onChange={e=>set({email:e.target.value})}/></label><label className="wide">{t.address}<input value={s.address} onChange={e=>set({address:e.target.value})}/></label><label>{t.accentColor}<input type="color" value={s.accentColor} onChange={e=>set({accentColor:e.target.value})}/></label><label>{t.defaultLanguage}<select value={s.defaultLanguage} onChange={e=>set({defaultLanguage:e.target.value as Language})}><option value="en">English</option><option value="es">Español</option></select></label></div></div><div className="form-panel"><div className="panel-title"><CircleDollarSign/><div><p className="eyebrow">02 / {t.pricingLabel.toUpperCase()}</p><h2>{t.catalog}</h2></div></div><div className="form-grid compact-grid"><NumberField label={t.gutterPerFt} value={s.catalog.gutterPriceFt} onChange={gutterPriceFt=>cat({gutterPriceFt})}/><NumberField label={t.downspoutPerFt} value={s.catalog.downspoutPriceFt} onChange={downspoutPriceFt=>cat({downspoutPriceFt})}/><NumberField label={t.hanger} value={s.catalog.hangerPrice} onChange={hangerPrice=>cat({hangerPrice})}/><NumberField label={t.corner} value={s.catalog.cornerPrice} onChange={cornerPrice=>cat({cornerPrice})}/><NumberField label={t.endCap} value={s.catalog.endCapPrice} onChange={endCapPrice=>cat({endCapPrice})}/><NumberField label={t.hangerSpacing} value={s.catalog.hangerSpacingFt} onChange={hangerSpacingFt=>cat({hangerSpacingFt})}/></div></div><div className="form-panel"><div className="panel-title"><FileText/><div><p className="eyebrow">03 / {t.data.toUpperCase()}</p><h2>{t.backup}</h2></div></div><p>{t.exportHelp}</p><div className="backup-actions"><a className="secondary button" href="/api/backup" download><Download/>{t.downloadBackup}</a><label className="secondary button"><RotateCcw/>{t.restore}<input type="file" accept="application/json" hidden onChange={restore}/></label></div></div></div></section>
+  return <section className="page"><PageHead kicker={t.systemConfig} title={t.settings} action={<button className="primary" aria-label={t.saveSettings} disabled={saving} onClick={save}><Check/>{saving?t.saving:t.saveSettings}</button>}/>{error&&<p className="error page-error" role="alert">{error}</p>}<div className="settings-grid"><div className="form-panel"><div className="panel-title"><SettingsIcon/><div><p className="eyebrow">01 / {t.identity.toUpperCase()}</p><h2>{t.company}</h2></div></div><div className="logo-field">{s.logoDataUrl?<img src={s.logoDataUrl} alt={t.logo}/>:<div className="logo-placeholder"><ImageUp/></div>}<div><strong>{t.logo}</strong><p>{t.logoHelp}</p><label className="secondary button"><ImageUp/>{t.logo}<input type="file" accept="image/png,image/jpeg" hidden onChange={uploadLogo}/></label>{s.logoDataUrl&&<button className="text-button danger" onClick={()=>set({logoDataUrl:''})}><Trash2/>{t.removeLogo}</button>}{logoError&&<p className="error" role="alert">{logoError}</p>}</div></div><div className="form-grid"><label className="wide">{t.companyName}<input value={s.companyName} onChange={e=>set({companyName:e.target.value})}/></label><label>{t.phone}<input value={s.phone} onChange={e=>set({phone:e.target.value})}/></label><label>{t.email}<input value={s.email} onChange={e=>set({email:e.target.value})}/></label><label className="wide">{t.address}<input value={s.address} onChange={e=>set({address:e.target.value})}/></label><label>{t.accentColor}<input type="color" value={s.accentColor} onChange={e=>set({accentColor:e.target.value})}/></label><label>{t.defaultLanguage}<select value={s.defaultLanguage} onChange={e=>set({defaultLanguage:e.target.value as Language})}><option value="en">English</option><option value="es">Español</option></select></label></div></div><div className="form-panel"><div className="panel-title"><CircleDollarSign/><div><p className="eyebrow">02 / {t.pricingLabel.toUpperCase()}</p><h2>{t.catalog}</h2></div></div><div className="form-grid compact-grid"><NumberField label={t.gutterPerFt} value={s.catalog.gutterPriceFt} onChange={gutterPriceFt=>cat({gutterPriceFt})}/><NumberField label={t.downspoutPerFt} value={s.catalog.downspoutPriceFt} onChange={downspoutPriceFt=>cat({downspoutPriceFt})}/><NumberField label={t.hanger} value={s.catalog.hangerPrice} onChange={hangerPrice=>cat({hangerPrice})}/><NumberField label={t.corner} value={s.catalog.cornerPrice} onChange={cornerPrice=>cat({cornerPrice})}/><NumberField label={t.endCap} value={s.catalog.endCapPrice} onChange={endCapPrice=>cat({endCapPrice})}/><NumberField label={t.sealant} value={s.catalog.sealantPrice} onChange={sealantPrice=>cat({sealantPrice})}/>
+      <NumberField label={t.taxRate} max={100} step={.001} value={percent(s.catalog.taxRate)} onChange={rate=>cat({taxRate:rate / 100})}/>
+      <NumberField label={t.depositRate} max={100} value={percent(s.depositRate)} onChange={rate=>set({depositRate:rate / 100})}/>
+      <NumberField label={t.hangerSpacing} min={.01} value={s.catalog.hangerSpacingFt} onChange={hangerSpacingFt=>cat({hangerSpacingFt})}/></div></div><div className="form-panel"><div className="panel-title"><FileText/><div><p className="eyebrow">03 / {t.data.toUpperCase()}</p><h2>{t.backup}</h2></div></div><p>{t.exportHelp}</p><div className="backup-actions"><a className="secondary button" href="/api/backup" download><Download/>{t.downloadBackup}</a><label className="secondary button"><RotateCcw/>{t.restore}<input type="file" accept="application/json" hidden onChange={restore}/></label></div></div></div></section>
 }
-function NumberField({label,value,onChange}:{label:string;value:number;onChange:(n:number)=>void}){return <label>{label}<input type="number" step=".01" value={value} onChange={e=>onChange(Number(e.target.value))}/></label>}
+function NumberField(props: React.ComponentProps<typeof NumberInput>) {
+  return <label>{props.label}<NumberInput {...props}/></label>;
+}

@@ -21,8 +21,12 @@ export function closeOrthogonalPoints(points: Point[]): Point[] {
   const first = points[0];
   const last = points.at(-1)!;
   if (first.x === last.x || first.y === last.y) return points;
-  const bridge = { x: first.x, y: last.y };
-  return bridge.x === last.x && bridge.y === last.y ? points : [...points, bridge];
+  const horizontal = { x: first.x, y: last.y };
+  const vertical = { x: last.x, y: first.y };
+  // Close in whichever direction avoids retracing or crossing existing segments.
+  const candidate = [...points, horizontal];
+  if (validOutline(edgesFromPoints([...candidate, first], false, () => ''))) return candidate;
+  return [...points, vertical];
 }
 
 export function edgesFromPoints(points: Point[], closed = false, idFactory: () => string = () => crypto.randomUUID()): Edge[] {
@@ -55,4 +59,26 @@ export function nearestPointOnEdges(point: Point, edges: Edge[], maxDistance = 1
     if (distance <= maxDistance && (!nearest || distance < nearest.distance)) nearest = { point: projected, distance };
   }
   return nearest?.point ?? null;
+}
+
+// Include the closing segment. Adjacent sides can share a point, never a stretch.
+export function validOutline(edges: Edge[]) {
+  if (edges.length < 4) return false;
+  for (let i = 0; i < edges.length; i++) {
+    const a = edges[i];
+    const next = edges[(i + 1) % edges.length];
+    if (a.end.x !== next.start.x || a.end.y !== next.start.y) return false;
+    if ((a.start.x === a.end.x) === (a.start.y === a.end.y)) return false;
+    for (let j = i + 1; j < edges.length; j++) {
+      const b = edges[j];
+      const overlap = (axis: keyof Point) =>
+        Math.min(Math.max(a.start[axis], a.end[axis]), Math.max(b.start[axis], b.end[axis]))
+        - Math.max(Math.min(a.start[axis], a.end[axis]), Math.min(b.start[axis], b.end[axis]));
+      const x = overlap('x'), y = overlap('y');
+      if (x < 0 || y < 0) continue;
+      const neighbours = j === i + 1 || (i === 0 && j === edges.length - 1);
+      if (!neighbours || x + y > 0) return false;
+    }
+  }
+  return true;
 }
